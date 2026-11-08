@@ -47,6 +47,9 @@ Two plugin-owned entries, declared by the plugin and rendered by QPlayer:
   on NetEase, match a full stream from another source. Right-click **Cache song**
   uses the same unlocked URL, so greyed-out and trial tracks can be downloaded.
 
+Login supports QR scanning, web login and cookie import. App-launch login is not
+available.
+
 Login credentials are stored only through QPlayer's namespaced encrypted vault.
 
 The public ABI and package format are documented in the
