@@ -903,16 +903,27 @@ function savedAlbums(args) {
 function albumSubscription(args) {
   var operation = args.operation;
   if (operation !== "status" && operation !== "unsubscribe") throw new Error("未知专辑收藏操作");
-  return loadCookies().then(function (cookies) {
-    if (!cookies.MUSIC_U) return false;
-    var route = operation === "status" ? "album/detail/dynamic" : "album/unsub";
-    return weapi(route, {id: String(args.id)}).then(function (body) {
-      if (Number(body.code) !== 200) {
-        throw new Error(body.message || body.msg || "专辑收藏操作失败");
-      }
+  return requestAlbumSubscription(operation === "status" ? "album/detail/dynamic" : "album/unsub", args.id)
+    .then(function (body) {
+      if (!body) return false;
       if (operation === "unsubscribe") return true;
       if (typeof body.isSub !== "boolean") throw new Error("无法读取专辑收藏状态");
       return body.isSub;
+    });
+}
+
+function albumSubscribe(args) {
+  return requestAlbumSubscription("album/sub", args.id).then(Boolean);
+}
+
+function requestAlbumSubscription(route, id) {
+  return loadCookies().then(function (cookies) {
+    if (!cookies.MUSIC_U) return null;
+    return weapi(route, {id: String(id)}).then(function (body) {
+      if (Number(body.code) !== 200) {
+        throw new Error(body.message || body.msg || "专辑收藏操作失败");
+      }
+      return body;
     });
   });
 }
@@ -1490,6 +1501,7 @@ module.exports = {handlers: {
   userPlaylists: userPlaylists,
   savedAlbums: savedAlbums,
   albumSubscription: albumSubscription,
+  albumSubscribe: albumSubscribe,
   scrobble: scrobble,
   like: like,
   playlistMutation: playlistMutation,

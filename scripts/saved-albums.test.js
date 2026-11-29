@@ -94,3 +94,16 @@ test("album subscription status and removal use the same album ID", async functi
   ]);
   assert.ok(fake.requests.every(function (request) { return request.payload.id === "123"; }));
 });
+
+test("albumSubscribe saves the album for the signed-in account", async function () {
+  var fake = plugin(signedIn, [{code: 200}, {code: 400, message: "save rejected"}]);
+  assert.equal(await fake.handlers.albumSubscribe({id: "123"}), true);
+  await assert.rejects(fake.handlers.albumSubscribe({id: "123"}), /save rejected/);
+  assert.deepEqual(fake.requests[0], {
+    url: "https://music.163.com/weapi/album/sub",
+    payload: {id: "123", csrf_token: ""}
+  });
+  var signedOut = plugin({deviceId: "test-device", _ntes_nuid: "test-nuid"}, []);
+  assert.equal(await signedOut.handlers.albumSubscribe({id: "123"}), false);
+  assert.equal(signedOut.requests.length, 0);
+});
