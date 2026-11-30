@@ -891,9 +891,12 @@ function savedAlbums(args) {
           throw new Error(body.message || body.msg || "无法读取收藏的专辑");
         }
         var albums = body.data;
+        var items = [];
+        albums.forEach(function (album) {
+          if (album && album.id && album.name) items.push(albumDto(album, []));
+        });
         return {
-          items: albums.filter(function (album) { return album && album.id && album.name; })
-            .map(function (album) { return albumDto(album, []); }),
+          items: items,
           nextCursor: body.hasMore && albums.length ? String(offset + albums.length) : ""
         };
       });
