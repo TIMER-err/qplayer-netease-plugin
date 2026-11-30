@@ -881,6 +881,56 @@ function userPlaylists(args) {
   });
 }
 
+function savedAlbums(args) {
+  var offset = Number(args.cursor || 0);
+  return loadCookies().then(function (cookies) {
+    if (!cookies.MUSIC_U) return {items: [], nextCursor: ""};
+    return weapi("album/sublist", {limit: Number(args.limit || 50), offset: offset, total: true})
+      .then(function (body) {
+        if (Number(body.code) !== 200 || !Array.isArray(body.data)) {
+          throw new Error(body.message || body.msg || "无法读取收藏的专辑");
+        }
+        var albums = body.data;
+        var items = [];
+        albums.forEach(function (album) {
+          if (album && album.id && album.name) items.push(albumDto(album, []));
+        });
+        return {
+          items: items,
+          nextCursor: body.hasMore && albums.length ? String(offset + albums.length) : ""
+        };
+      });
+  });
+}
+
+function albumSubscription(args) {
+  var operation = args.operation;
+  if (operation !== "status" && operation !== "unsubscribe") throw new Error("未知专辑收藏操作");
+  return requestAlbumSubscription(operation === "status" ? "album/detail/dynamic" : "album/unsub", args.id)
+    .then(function (body) {
+      if (!body) return false;
+      if (operation === "unsubscribe") return true;
+      if (typeof body.isSub !== "boolean") throw new Error("无法读取专辑收藏状态");
+      return body.isSub;
+    });
+}
+
+function albumSubscribe(args) {
+  return requestAlbumSubscription("album/sub", args.id).then(Boolean);
+}
+
+function requestAlbumSubscription(route, id) {
+  return loadCookies().then(function (cookies) {
+    if (!cookies.MUSIC_U) return null;
+    return weapi(route, {id: String(id)}).then(function (body) {
+      if (Number(body.code) !== 200) {
+        throw new Error(body.message || body.msg || "专辑收藏操作失败");
+      }
+      return body;
+    });
+  });
+}
+
 function like(args) {
   if (args.operation === "list") {
     return account().then(function (profile) {
@@ -1452,6 +1502,9 @@ module.exports = {handlers: {
   albumDetails: albumDetails,
   recent: recent,
   userPlaylists: userPlaylists,
+  savedAlbums: savedAlbums,
+  albumSubscription: albumSubscription,
+  albumSubscribe: albumSubscribe,
   scrobble: scrobble,
   like: like,
   playlistMutation: playlistMutation,
