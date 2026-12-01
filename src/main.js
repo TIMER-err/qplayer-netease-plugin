@@ -1042,7 +1042,9 @@ function playlistCover(args) {
  *  listening count. */
 function scrobble(args) {
   return loadCookies().then(function (cookies) {
-    if (!cookies.MUSIC_U || Number(args.playedMs || 0) < 3000) return true;
+    var start = args.phase === "start";
+    var finish = args.phase === "finish";
+    if (!cookies.MUSIC_U || (!start && Number(args.playedMs || 0) < 3000)) return true;
     var sourceId = args.sourceId ? String(args.sourceId) : "";
     var options = {domain: CLIENT_LOG_HOST, os: "osx"};
     var startplay = {action: "startplay", json: {
@@ -1055,11 +1057,13 @@ function scrobble(args) {
       type: "song", wifi: 0, source: "list", mainsite: "1", mainsiteWeb: "1",
       content: "id=" + sourceId
     }};
-    return eapi("/api/feedback/weblog", {logs: JSON.stringify([startplay])}, options)
-      .then(function () {
-        return eapi("/api/feedback/weblog", {logs: JSON.stringify([play])}, options);
-      })
-      .then(function () { return true; }, function () { return true; });
+    function send(event) {
+      return eapi("/api/feedback/weblog", {logs: JSON.stringify([event])}, options);
+    }
+    if (start) return send(startplay);
+    if (finish) return send(play);
+    // An older host sends one report at the end of playback.
+    return send(startplay).then(function () { return send(play); });
   });
 }
 
