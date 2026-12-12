@@ -1255,6 +1255,7 @@ function resolveStream(args) {
     }
     return unblock.resolve({
       songId: args.id,
+      quality: args.quality,
       official: official,
       songDetails: function () { return songDetails([args.id]); }
     });

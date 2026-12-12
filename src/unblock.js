@@ -156,10 +156,26 @@ function pickMatch(list, nameOf, artistOf, durationOf, wantName, wantArtist, wan
   return best;
 }
 
-function gdstudio(songId) {
+function wantsLossless(quality) {
+  var q = text(quality);
+  return q === "lossless" || q === "hires" || q === "jymaster" || q === "sky";
+}
+
+function gdBr(quality) { return wantsLossless(quality) ? "999" : "320"; }
+
+function streamMime(url) {
+  var path = text(url).split("?")[0].toLowerCase();
+  if (/\.flac$/.test(path)) return "audio/flac";
+  if (/\.mp3$/.test(path)) return "audio/mpeg";
+  if (/\.(m4a|aac|mp4)$/.test(path)) return "audio/mp4";
+  if (/\.ogg$/.test(path)) return "audio/ogg";
+  return "";
+}
+
+function gdstudio(songId, quality) {
   if (!songId) return Promise.resolve(null);
   return httpGet(GD_API + "?types=url&source=netease&id="
-      + encodeURIComponent(String(songId)) + "&br=320", {
+      + encodeURIComponent(String(songId)) + "&br=" + gdBr(quality), {
     "User-Agent": "qplayer/1.0"
   }).then(function (body) {
     var obj = parseJson(body);
@@ -168,7 +184,7 @@ function gdstudio(songId) {
   }, function () { return null; });
 }
 
-function gdstudioOne(source, keyword, songName, artist, wantMs) {
+function gdstudioOne(source, keyword, songName, artist, wantMs, quality) {
   return httpGet(GD_API + "?types=search&source=" + source
       + "&name=" + encodeURIComponent(keyword) + "&count=20&pages=1",
       {"User-Agent": "qplayer/1.0"}).then(function (body) {
@@ -185,7 +201,7 @@ function gdstudioOne(source, keyword, songName, artist, wantMs) {
         songName, artist, wantMs);
     if (!item || !item.id) return null;
     return httpGet(GD_API + "?types=url&source=" + source
-        + "&id=" + encodeURIComponent(String(item.id)) + "&br=320",
+        + "&id=" + encodeURIComponent(String(item.id)) + "&br=" + gdBr(quality),
         {"User-Agent": "qplayer/1.0"}).then(function (urlBody) {
       var obj = parseJson(urlBody);
       var url = obj && obj.url;
@@ -194,11 +210,11 @@ function gdstudioOne(source, keyword, songName, artist, wantMs) {
   }, function () { return null; });
 }
 
-function gdstudioSearch(keyword, songName, artist, wantMs) {
+function gdstudioSearch(keyword, songName, artist, wantMs, quality) {
   if (!keyword) return Promise.resolve(null);
   return firstUrl([
-    function () { return gdstudioOne("netease", keyword, songName, artist, wantMs); },
-    function () { return gdstudioOne("joox", keyword, songName, artist, wantMs); }
+    function () { return gdstudioOne("netease", keyword, songName, artist, wantMs, quality); },
+    function () { return gdstudioOne("joox", keyword, songName, artist, wantMs, quality); }
   ]);
 }
 
@@ -239,11 +255,12 @@ function kuwoSearchRid(keyword, songName, artist, wantMs) {
   }, function () { return null; });
 }
 
-function kuwo(keyword, songName, artist, wantMs) {
+function kuwo(keyword, songName, artist, wantMs, quality) {
   if (!keyword) return Promise.resolve(null);
   return kuwoSearchRid(keyword, songName, artist, wantMs).then(function (rid) {
     if (!rid) return null;
-    var query = "corp=kuwo&source=" + KUWO_PACKAGE + "&p2p=1&type=convert_url2&sig=0&format=mp3&rid=" + rid;
+    var format = wantsLossless(quality) ? "format=flac|mp3&br=2000kflac" : "format=mp3";
+    var query = "corp=kuwo&source=" + KUWO_PACKAGE + "&p2p=1&type=convert_url2&sig=0&" + format + "&rid=" + rid;
     return httpGet("http://mobi.kuwo.cn/mobi.s?f=kuwo&q=" + encryptQuery(query), {
       "User-Agent": "okhttp/3.10.0"
     }).then(function (body) {
@@ -297,7 +314,7 @@ function bodianHeaders() {
   };
 }
 
-function bodian(keyword, songName, artist, wantMs) {
+function bodian(keyword, songName, artist, wantMs, quality) {
   if (!keyword) return Promise.resolve(null);
   return bodianSearchRid(keyword, songName, artist, wantMs).then(function (rid) {
     if (!rid) return null;
@@ -307,7 +324,8 @@ function bodian(keyword, songName, artist, wantMs) {
     headers.qimei36 = "1e9970cbcdc20a031dee9f37100017e1840e";
     return httpPost(adUrl, "{\"type\":5,\"subType\":5,\"musicId\":0,\"adToken\":\"\"}",
         "application/json; charset=utf-8", headers).then(function () {
-      return bodianSign("http://bd-api.kuwo.cn/api/play/music/v2/audioUrl?&br=320kmp3&musicId=" + rid);
+      return bodianSign("http://bd-api.kuwo.cn/api/play/music/v2/audioUrl?&br=" + (wantsLossless(quality) ? "2000kflac" : "320kmp3")
+          + "&musicId=" + rid);
     }).then(function (audioUrl) {
       return httpGet(audioUrl, bodianHeaders());
     }).then(function (body) {
@@ -331,7 +349,7 @@ function firstUrl(promises) {
 function cacheableStream(url) {
   return {
     url: String(url),
-    headers: {}, mimeType: "",
+    headers: {}, mimeType: streamMime(url),
     expiresAtMs: Date.now() + 15 * 60 * 1000,
     trial: false, cacheable: true
   };
@@ -346,13 +364,28 @@ function resolve(options) {
   var songId = options.songId;
   var official = options.official;
   var loadSong = options.songDetails;
+  var quality = options.quality;
   return enabled().then(function (on) {
     if (!on) {
       if (officialPlayable(official)) return official.stream;
       throw new Error("歌曲暂无可用播放地址");
     }
+    // 无损请求在部分源上会直接空返回，全部落空时再按 320k 重试一轮。
+    return attempt(quality).then(function (url) {
+      return url || !wantsLossless(quality) ? url : attempt("exhigh");
+    }).then(function (url) {
+      if (url) {
+        notify("已为该歌曲自动换源");
+        return cacheableStream(url);
+      }
+      if (officialPlayable(official)) return official.stream;
+      throw new Error("歌曲暂无可用播放地址");
+    });
+  });
+
+  function attempt(quality) {
     return firstUrl([
-      function () { return gdstudio(songId); },
+      function () { return gdstudio(songId, quality); },
       function () {
         return loadSong().then(function (songs) {
           var credits = songCredits(songs && songs[0] || {});
@@ -362,21 +395,14 @@ function resolve(options) {
           if (!name) return null;
           var keyword = artist ? name + "-" + artist : name;
           return firstUrl([
-            function () { return bodian(keyword, name, artist, wantMs); },
-            function () { return kuwo(keyword, name, artist, wantMs); },
-            function () { return gdstudioSearch(keyword, name, artist, wantMs); }
+            function () { return bodian(keyword, name, artist, wantMs, quality); },
+            function () { return kuwo(keyword, name, artist, wantMs, quality); },
+            function () { return gdstudioSearch(keyword, name, artist, wantMs, quality); }
           ]);
         }, function () { return null; });
       }
-    ]).then(function (url) {
-      if (url) {
-        notify("已为该歌曲自动换源");
-        return cacheableStream(url);
-      }
-      if (officialPlayable(official)) return official.stream;
-      throw new Error("歌曲暂无可用播放地址");
-    });
-  });
+    ]);
+  }
 }
 
 function ui(args) {
