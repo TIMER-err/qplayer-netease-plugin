@@ -32,7 +32,7 @@ The plugin requests AMLL TTML and NetEase YRC/LRC concurrently, then returns the
 - Exclude empty or unsynchronized lyrics and structurally broken TTML. Exclude excerpts below 80% of the longest usable candidate's text.
 - Compare word-timing coverage first, then background/duet information, translation coverage, romanization coverage, and text coverage. Format alone does not determine quality.
 - Prefer AMLL on ties. Return the selected source's complete asset set without mixing timelines across sources.
-- If one request fails, use the other source. If both fail, report the request error to QPlayer.
+- When the primary sources lack lyrics or word timing, check [LRCLIB](https://lrclib.net/), [Better Lyrics](https://docs.betterlyrics.org/), and [Lastwave Lyrics](https://clashgram.org/). Public requests share the track title, artist, album, and duration, not credentials. The Better Lyrics TTML cache is available without a key. Lastwave Lyrics is enabled only when QPlayer can show a link to the source.
 
 The plugin requests TTML directly from `api.amllhub.bikonoo.com` without relying on redirects from the old AMLL site.
 

@@ -156,9 +156,12 @@ test("no usable synchronized lyrics returns the ABI's empty asset collection", f
   assert.deepEqual(lyrics.select([payload(asset('lrc', '[ar:artist]')), {assets: []}]), {assets: []});
 });
 
-async function requestLyrics(id, amllResponse) {
+async function requestLyrics(id, amllResponse, attributionSupported) {
   var entry = require.resolve("../src/main");
   var requestedAmll = false;
+  var requests = [];
+  var track = {id: Number(id), name: "霓虹练习", ar: [{id: 5, name: "测试乐队"}],
+    al: {id: 11, name: "夜读"}, dt: 125000};
   var sandbox = {
     module: {exports: {}},
     require: createRequire(entry),
@@ -168,34 +171,64 @@ async function requestLyrics(id, amllResponse) {
           return JSON.stringify({deviceId: "test-device", _ntes_nuid: "test-nuid", MUSIC_U: "test-session"});
         }
         if (method === "crypto.digest" || method === "crypto.aes") return "00";
+        if (method === "crypto.random" || method === "crypto.modPow") return "00".repeat(16);
         assert.equal(method, "http.request");
         var url = new URL(args.url);
         if (!manifest.networkDomains.includes(url.hostname)) throw new Error("undeclared host: " + url.hostname);
+        requests.push({url: url, headers: args.headers || {}});
         if (url.hostname === "api.amllhub.bikonoo.com"
             && url.pathname === "/api/v1/lyrics/ncm-lyrics/" + id + ".ttml") {
           requestedAmll = true;
           return amllResponse;
         }
-        assert.equal(url.href, "https://interfacepc.music.163.com/eapi/song/lyric/v1");
-        return {status: 200, body: JSON.stringify({lrc: {lyric: plain.assets[0].text}})};
+        if (url.href === "https://interfacepc.music.163.com/eapi/song/lyric/v1") {
+          return {status: 200, body: JSON.stringify({lrc: {lyric: plain.assets[0].text}})};
+        }
+        if (url.pathname === "/weapi/v3/song/detail") {
+          return {status: 200, body: JSON.stringify({code: 200, songs: [track]})};
+        }
+        if (url.hostname === "clashgram.org" && url.pathname === "/v1/lyrics") {
+          return {status: 200, body: JSON.stringify({title: track.name, artist: track.ar[0].name,
+            album: track.al.name, durationMs: track.dt, syncType: "word",
+            lines: [{start: 1000, end: 3000, text: original,
+              words: [{start: 1000, end: 2000, text: original.slice(0, 3)},
+                {start: 2000, end: 3000, text: original.slice(3)}]}]})};
+        }
+        return {status: 404, body: ""};
       }
     }
   };
   vm.runInNewContext(fs.readFileSync(entry, "utf8"), sandbox, {filename: entry});
-  var selected = await sandbox.module.exports.handlers.lyrics({id: id});
+  var selected = await sandbox.module.exports.handlers.lyrics({id: id, attributionSupported: attributionSupported});
   assert.ok(requestedAmll, "AMLL's TTML endpoint was not reached");
-  return selected;
+  return {selected: selected, requests: requests};
 }
 
 test("Fly, My Wings can select AMLL TTML through the declared host", async function () {
   var text = ttml(words(original)).assets[0].text;
-  var selected = await requestLyrics("2058124989", {status: 200, body: text});
-  assert.equal(selected.assets[0].format, "ttml");
-  assert.equal(selected.assets[0].text, text);
+  var result = await requestLyrics("2058124989", {status: 200, body: text}, true);
+  assert.equal(result.selected.assets[0].format, "ttml");
+  assert.equal(result.selected.assets[0].text, text);
+  assert.equal(result.requests.some(function (request) {
+    return request.url.pathname === "/weapi/v3/song/detail";
+  }), false);
 });
 
-test("a track without an AMLL entry still gets NetEase lyrics", async function () {
-  var selected = await requestLyrics("2111010826", {status: 404, body: ""});
-  assert.equal(selected.assets[0].format, "lrc");
-  assert.equal(selected.assets[0].text, plain.assets[0].text);
+test("older hosts keep the NetEase lyric when the optional sources miss", async function () {
+  var result = await requestLyrics("2111010826", {status: 404, body: ""});
+  assert.equal(result.selected.assets[0].format, "lrc");
+  assert.equal(result.selected.assets[0].text, plain.assets[0].text);
+  assert.equal(result.requests.some(function (request) { return request.url.hostname === "clashgram.org"; }), false);
+});
+
+test("a host that displays attribution can upgrade plain NetEase lyrics to Lastwave word timing", async function () {
+  var result = await requestLyrics("2111010826", {status: 404, body: ""}, true);
+  assert.equal(result.selected.assets[0].format, "ttml");
+  assert.match(result.selected.assets[0].text, /<span\b[^>]*>春风又<\/span>/);
+  assert.equal(result.selected.attribution.url, "https://clashgram.org/");
+  assert.equal(result.selected.fallbackAssets[0].text, plain.assets[0].text);
+  var lookup = result.requests.find(function (request) { return request.url.hostname === "clashgram.org"; });
+  assert.equal(lookup.url.searchParams.get("title"), "霓虹练习");
+  assert.equal(lookup.url.searchParams.get("artist"), "测试乐队");
+  assert.equal(Object.keys(lookup.headers).some(function (name) { return /cookie|authorization/i.test(name); }), false);
 });

@@ -25,7 +25,7 @@ QPlayer 的独立音源插件，由用户自行安装。它实现公开的 QPlay
 - 排除空内容、无有效时间信息和结构损坏的 TTML；正文量不足最长有效候选 80% 的片段不参与优选。
 - 先比较逐字时序覆盖率，再比较背景声/对唱信息、翻译覆盖率、音译覆盖率和正文量，不按文件格式固定排名。
 - 同等质量保留 AMLL；所选来源的原文与附加信息整组返回，不跨来源拼接时间轴。
-- 单个来源失败仍使用另一个来源；两个来源都请求失败时向宿主报告错误。
+- 已有来源没有歌词或缺少逐字时间轴时，用曲名、歌手、专辑和时长向 [LRCLIB](https://lrclib.net/)、[Better Lyrics](https://docs.betterlyrics.org/) 和 [Lastwave Lyrics](https://clashgram.org/) 补查。不发送登录信息。Better Lyrics 的 TTML 可免密钥读取缓存；Lastwave Lyrics 只在能展示来源链接的 QPlayer 版本中启用。
 
 插件直接向 `api.amllhub.bikonoo.com` 请求 TTML，不依赖 AMLL 旧站跳转。
 

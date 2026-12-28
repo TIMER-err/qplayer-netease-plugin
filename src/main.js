@@ -9,6 +9,7 @@ var EAPI_HOST = "https://interfacepc.music.163.com";
 var WEB_HOST = "https://music.163.com";
 var CLIENT_LOG_HOST = "https://clientlog.music.163.com";
 var AMLL_LYRICS = "https://api.amllhub.bikonoo.com/api/v1/lyrics/ncm-lyrics/";
+var LYRIC_UA = "QPlayer-NetEase-Lyrics/0.7.0 (https://github.com/TIMER-err/qplayer-netease-plugin)";
 var EAPI_UA = "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)";
 var WEAPI_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
   + " (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0";
@@ -23,6 +24,7 @@ function call(method, args) { return qplayer.call(method, args || {}); }
 var xeapiTransport = require("./xeapi");
 var watchman = require("./watchman");
 var lyricSelection = require("./lyrics");
+var publicLyrics = require("./public-lyrics");
 
 function padLeft(value, width, fill) {
   value = String(value);
@@ -1263,18 +1265,31 @@ function resolveStream(args) {
 }
 
 function lyrics(args) {
+  var id = String(args.id || "");
+  if (!id) return Promise.resolve({assets: []});
   var provider = eapi("/api/song/lyric/v1", {
-    id: args.id, cp: false, tv: 0, lv: 0, rv: 0, kv: 0, yv: 0, ytv: 0, yrv: 0
+    id: id, cp: false, tv: 0, lv: 0, rv: 0, kv: 0, yv: 0, ytv: 0, yrv: 0
   }).then(lyricSelection.netease);
   var amll = call("http.request", {
-    url: AMLL_LYRICS + encodeURIComponent(args.id) + ".ttml",
+    url: AMLL_LYRICS + encodeURIComponent(id) + ".ttml",
     method: "GET", timeoutMs: 8000
   }).then(function (response) {
     return response.status === 200
       ? {assets: [{format: "ttml", role: "original", text: String(response.body || "")}]}
       : {assets: []};
   });
-  return lyricSelection.resolve(amll, provider);
+  return lyricSelection.resolve(amll, provider, function () {
+    return songDetails([id]).then(function (songs) {
+      var song = songs.find(function (entry) { return entry.id === id; });
+      if (!song) return [];
+      return publicLyrics(function (request) { return call("http.request", request); }, {
+        title: song.title,
+        artist: song.artists.map(function (artist) { return artist.name; }).join(", "),
+        album: song.album ? song.album.name : "",
+        durationMs: song.durationMs
+      }, args.attributionSupported, LYRIC_UA);
+    }, function () { return []; });
+  });
 }
 
 function account() {
