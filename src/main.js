@@ -466,25 +466,30 @@ function eapi(path, data, options) {
       }).then(function (params) {
         var url = (options.domain || EAPI_HOST) + "/eapi/" + path.slice(5);
         var body = form({params: String(params).toUpperCase()});
+        var isClientLog = options.domain === CLIENT_LOG_HOST;
+        var outgoingCookie = cookies.os === "osx" || cookies.os === "pc"
+          ? joinCookies(Object.assign({}, cookies, header))
+          : headerCookie(header);
         return call("http.request", {
           url: url, method: "POST",
           headers: {
             "Content-Type": "application/x-www-form-urlencoded",
             "User-Agent": cookies.os === "osx" ? OSX_UA : EAPI_UA,
-            "Cookie": headerCookie(header)
+            "Cookie": outgoingCookie
           },
           body: body,
           timeoutMs: options.timeoutMs || 15000
-        });
-      }).then(function (response) {
-        absorbNmtid(response, !!cookies.NMTID);
-        return absorbCookies(stored, response).then(function () {
-          if (response.status < 200 || response.status >= 300) throw new Error("HTTP " + response.status);
-          var body = JSON.parse(response.body || "{}");
-          if (body.code && ACCEPTED_CODES.indexOf(Number(body.code)) < 0) {
-            throw new Error(body.message || body.msg || ("API " + body.code));
-          }
-          return body;
+        }).then(function (response) {
+          if (!isClientLog) absorbNmtid(response, !!cookies.NMTID);
+          var persist = isClientLog ? Promise.resolve(true) : absorbCookies(stored, response);
+          return persist.then(function () {
+            if (response.status < 200 || response.status >= 300) throw new Error("HTTP " + response.status);
+            var body = JSON.parse(response.body || "{}");
+            if (body.code && ACCEPTED_CODES.indexOf(Number(body.code)) < 0) {
+              throw new Error(body.message || body.msg || ("API " + body.code));
+            }
+            return body;
+          });
         });
       });
     });
@@ -576,6 +581,47 @@ function weapiCall(path, data, token, options) {
   });
 }
 
+function createBoundedMap(limit) {
+  var keys = [];
+  var values = Object.create(null);
+  return {
+    get: function (key) {
+      key = String(key || "");
+      return key ? values[key] : undefined;
+    },
+    set: function (key, value) {
+      key = String(key || "");
+      if (!key || value === undefined || value === null) return;
+      if (values[key] === undefined) {
+        keys.push(key);
+        if (keys.length > limit) delete values[keys.shift()];
+      }
+      values[key] = value;
+    },
+    clear: function () {
+      keys = [];
+      values = Object.create(null);
+    }
+  };
+}
+
+// Track which container (playlist/album) a song was loaded from, plus each song's
+// own album ID as fallback, so scrobble reports carry a valid sourceId even when
+// the host ABI only passes the track ID.
+var songAlbumCache = createBoundedMap(3000);
+var trackOriginCache = createBoundedMap(3000);
+
+function rememberSongsOrigin(songs, source, sourceId) {
+  var cleanSource = String(source || "");
+  var cleanId = String(sourceId || "");
+  if (!cleanSource || !cleanId || cleanId === "undefined") return;
+  (songs || []).forEach(function (song) {
+    if (song && song.id) {
+      trackOriginCache.set(String(song.id), {source: cleanSource, sourceId: cleanId});
+    }
+  });
+}
+
 function artistRefs(song) {
   return (song.ar || song.artists || []).map(function (artist) {
     return {id: String(artist.id), name: artist.name || ""};
@@ -584,6 +630,9 @@ function artistRefs(song) {
 
 function songDto(song) {
   var album = song.al || song.album || {};
+  if (song && song.id && album && album.id) {
+    songAlbumCache.set(String(song.id), String(album.id));
+  }
   return {
     id: String(song.id), title: song.name || "", artists: artistRefs(song),
     album: album.id ? {id: String(album.id), name: album.name || ""} : null,
@@ -832,6 +881,7 @@ function playlistDetails(args) {
         result.mutable = result.owned;
         result.deletable = result.owned && !isFavoritePlaylist(playlist);
         result.songs = ordered;
+        rememberSongsOrigin(ordered, "list", result.id || String(args.id || ""));
         return result;
       });
     });
@@ -850,17 +900,30 @@ function artistDetails(args) {
 
 function albumDetails(args) {
   return weapi("v1/album/" + args.id, {}).then(function (body) {
-    return albumDto(body.album || {}, body.songs || []);
+    var result = albumDto(body.album || {}, body.songs || []);
+    rememberSongsOrigin(result.songs, "album", result.id || String(args.id || ""));
+    return result;
   });
 }
 
 function recent(args) {
+  var limit = Math.min(300, Math.max(1, Number((args && args.limit) || 100)));
   return loadCookies().then(function (cookies) {
     if (!cookies.MUSIC_U) return [];
-    return weapi("play-record/song/list", {limit: Number(args.limit || 100)})
+    return weapi("play-record/song/list", {limit: limit})
       .then(function (body) {
+        if (body.code && Number(body.code) !== 200) {
+          throw new Error(body.message || body.msg || "无法读取最近播放记录");
+        }
         var values = body.data && body.data.list || body.allData || [];
-        return values.map(function (row) { return songDto(row.data || row.song || row); });
+        var songs = [];
+        values.forEach(function (row) {
+          if (!row) return;
+          var raw = row.data || row.song || row;
+          if (!raw || !raw.id || !(raw.name || raw.title)) return;
+          songs.push(songDto(raw));
+        });
+        return songs;
       });
   });
 }
@@ -1037,33 +1100,105 @@ function playlistCover(args) {
   });
 }
 
+var activeScrobble = null;
+
+function resolvePlaybackOrigin(songId, args) {
+  if (args && args.sourceId) {
+    return Promise.resolve({source: String(args.source || "list"), sourceId: String(args.sourceId)});
+  }
+  var tracked = trackOriginCache.get(songId);
+  if (tracked && tracked.sourceId) return Promise.resolve(tracked);
+  var albumId = songAlbumCache.get(songId);
+  if (albumId) return Promise.resolve({source: "album", sourceId: albumId});
+  try {
+    return songDetails([songId]).then(function (songs) {
+      var resolved = (songs && songs[0] && songs[0].album && songs[0].album.id)
+        || songAlbumCache.get(songId) || "";
+      return resolved ? {source: "album", sourceId: String(resolved)} : {source: "", sourceId: ""};
+    }, function () {
+      return {source: "", sourceId: ""};
+    });
+  } catch (_) {
+    return Promise.resolve({source: "", sourceId: ""});
+  }
+}
+
+function playedSeconds(args) {
+  var played = Math.floor(Math.max(0, Number(args.playedMs || 0)) / 1000);
+  var duration = Math.round(Math.max(0, Number(args.durationMs || 0)) / 1000);
+  if (duration > 0) {
+    if (args.completed && played < duration) played = duration;
+    if (played > duration) played = duration;
+  }
+  return Math.max(1, played);
+}
+
+function buildStartPlayEvent(songId, origin) {
+  var sourceId = (origin && origin.sourceId) || "";
+  return {action: "startplay", json: {
+    id: Number(songId), type: "song", mainsite: "1", mainsiteWeb: "1",
+    content: sourceId ? "id=" + sourceId : ""
+  }};
+}
+
+function buildPlayEvent(songId, args, origin) {
+  var sourceId = (origin && origin.sourceId) || "";
+  var source = (origin && origin.source) || (sourceId ? "list" : "search");
+  var json = {
+    download: 0, end: args.completed ? "playend" : "ui", id: Number(songId),
+    time: playedSeconds(args), type: "song", wifi: 0, source: source,
+    mainsite: "1", mainsiteWeb: "1", content: sourceId ? "id=" + sourceId : ""
+  };
+  if (sourceId) json.sourceId = sourceId;
+  return {action: "play", json: json};
+}
+
 /** Listening report. The reference client sends two eapi weblogs to the client-log
  *  host under an os=osx jar: "startplay" puts the song in 最近播放, "play" credits the
  *  listening count. */
 function scrobble(args) {
+  args = args || {};
+  var songId = String(args.id || "");
+  if (!songId) return Promise.resolve(true);
   return loadCookies().then(function (cookies) {
     var start = args.phase === "start";
     var finish = args.phase === "finish";
-    if (!cookies.MUSIC_U || (!start && Number(args.playedMs || 0) < 3000)) return true;
-    var sourceId = args.sourceId ? String(args.sourceId) : "";
+    if (!cookies.MUSIC_U) return true;
+    if (!start && Number(args.playedMs || 0) < 3000) {
+      if (finish && activeScrobble && activeScrobble.id === songId) activeScrobble = null;
+      return true;
+    }
     var options = {domain: CLIENT_LOG_HOST, os: "osx"};
-    var startplay = {action: "startplay", json: {
-      id: Number(args.id), type: "song", mainsite: "1", mainsiteWeb: "1",
-      content: "id=" + sourceId
-    }};
-    var play = {action: "play", json: {
-      download: 0, end: args.completed ? "playend" : "ui", id: Number(args.id),
-      sourceId: sourceId, time: Math.floor(Number(args.playedMs || 0) / 1000),
-      type: "song", wifi: 0, source: "list", mainsite: "1", mainsiteWeb: "1",
-      content: "id=" + sourceId
-    }};
     function send(event) {
       return eapi("/api/feedback/weblog", {logs: JSON.stringify([event])}, options);
     }
-    if (start) return send(startplay);
-    if (finish) return send(play);
+    if (start) {
+      var originPromise = resolvePlaybackOrigin(songId, args);
+      var startPromise = originPromise.then(function (origin) {
+        return send(buildStartPlayEvent(songId, origin));
+      });
+      activeScrobble = {id: songId, originPromise: originPromise, startPromise: startPromise};
+      return startPromise.then(function () { return true; }, function () { return true; });
+    }
+    if (finish) {
+      var current = activeScrobble && activeScrobble.id === songId ? activeScrobble : null;
+      if (current) activeScrobble = null;
+      var waitStart = current
+        ? current.startPromise.then(function () { return true; }, function () { return true; })
+        : Promise.resolve(true);
+      var finishOrigin = args.sourceId
+        ? resolvePlaybackOrigin(songId, args)
+        : (current ? current.originPromise : resolvePlaybackOrigin(songId, args));
+      return waitStart.then(function () { return finishOrigin; }).then(function (origin) {
+        return send(buildPlayEvent(songId, args, origin));
+      }).then(function () { return true; }, function () { return true; });
+    }
     // An older host sends one report at the end of playback.
-    return send(startplay).then(function () { return send(play); });
+    return resolvePlaybackOrigin(songId, args).then(function (origin) {
+      return send(buildStartPlayEvent(songId, origin)).then(function () {
+        return send(buildPlayEvent(songId, args, origin));
+      });
+    }).then(function () { return true; }, function () { return true; });
   });
 }
 
@@ -1075,10 +1210,18 @@ function heartRecommendation(args) {
     var rows = body.data || [];
     var embedded = rows.filter(function (row) { return !!row.songInfo; })
       .map(function (row) { return songDto(row.songInfo); });
-    if (embedded.length === rows.length) return embedded.slice(0, Number(args.limit || 100));
+    if (embedded.length === rows.length) {
+      var direct = embedded.slice(0, Number(args.limit || 100));
+      if (args.playlistId) rememberSongsOrigin(direct, "list", String(args.playlistId));
+      return direct;
+    }
     var ids = rows.map(function (row) { return row.id || row.songInfo && row.songInfo.id; })
       .filter(Boolean).map(String);
-    return songDetails(ids).then(function (songs) { return songs.slice(0, Number(args.limit || 100)); });
+    return songDetails(ids).then(function (songs) {
+      var sliced = songs.slice(0, Number(args.limit || 100));
+      if (args.playlistId) rememberSongsOrigin(sliced, "list", String(args.playlistId));
+      return sliced;
+    });
   });
 }
 
@@ -1478,6 +1621,9 @@ function login(args) {
       });
     }
     case "logout":
+      activeScrobble = null;
+      trackOriginCache.clear();
+      songAlbumCache.clear();
       // Tell the server first so the session really ends; it may 301, which is fine —
       // the local jar is cleared either way.
       return eapi("/api/logout", {}).then(function () { return true; }, function () { return true; })
