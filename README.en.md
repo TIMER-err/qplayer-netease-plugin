@@ -34,9 +34,7 @@ The plugin requests AMLL TTML and NetEase YRC/LRC concurrently, then returns the
 - Prefer AMLL on ties. Return the selected source's complete asset set without mixing timelines across sources.
 - If one request fails, use the other source. If both fail, report the request error to QPlayer.
 
-The old AMLL site redirects to `api.beta.amllhub.bikonoo.com`.
-Starting with 0.5.7, the plugin declares this exact domain so QPlayer can validate each redirect.
-No QPlayer changes or weaker network permission checks are required.
+The plugin requests TTML directly from `api.amllhub.bikonoo.com` without relying on redirects from the old AMLL site.
 
 Two plugin-owned entries, declared by the plugin and rendered by QPlayer:
 

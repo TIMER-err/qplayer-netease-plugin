@@ -2,6 +2,10 @@
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
+var fs = require("node:fs");
+var createRequire = require("node:module").createRequire;
+var vm = require("node:vm");
+var manifest = require("../plugin.json");
 var lyrics = require("../src/lyrics");
 
 function asset(format, text, role) {
@@ -150,4 +154,48 @@ test("a slower high-quality source is considered before publishing the result", 
 
 test("no usable synchronized lyrics returns the ABI's empty asset collection", function () {
   assert.deepEqual(lyrics.select([payload(asset('lrc', '[ar:artist]')), {assets: []}]), {assets: []});
+});
+
+async function requestLyrics(id, amllResponse) {
+  var entry = require.resolve("../src/main");
+  var requestedAmll = false;
+  var sandbox = {
+    module: {exports: {}},
+    require: createRequire(entry),
+    qplayer: {
+      call: async function (method, args) {
+        if (method === "credentials.get") {
+          return JSON.stringify({deviceId: "test-device", _ntes_nuid: "test-nuid", MUSIC_U: "test-session"});
+        }
+        if (method === "crypto.digest" || method === "crypto.aes") return "00";
+        assert.equal(method, "http.request");
+        var url = new URL(args.url);
+        if (!manifest.networkDomains.includes(url.hostname)) throw new Error("undeclared host: " + url.hostname);
+        if (url.hostname === "api.amllhub.bikonoo.com"
+            && url.pathname === "/api/v1/lyrics/ncm-lyrics/" + id + ".ttml") {
+          requestedAmll = true;
+          return amllResponse;
+        }
+        assert.equal(url.href, "https://interfacepc.music.163.com/eapi/song/lyric/v1");
+        return {status: 200, body: JSON.stringify({lrc: {lyric: plain.assets[0].text}})};
+      }
+    }
+  };
+  vm.runInNewContext(fs.readFileSync(entry, "utf8"), sandbox, {filename: entry});
+  var selected = await sandbox.module.exports.handlers.lyrics({id: id});
+  assert.ok(requestedAmll, "AMLL's TTML endpoint was not reached");
+  return selected;
+}
+
+test("Fly, My Wings can select AMLL TTML through the declared host", async function () {
+  var text = ttml(words(original)).assets[0].text;
+  var selected = await requestLyrics("2058124989", {status: 200, body: text});
+  assert.equal(selected.assets[0].format, "ttml");
+  assert.equal(selected.assets[0].text, text);
+});
+
+test("a track without an AMLL entry still gets NetEase lyrics", async function () {
+  var selected = await requestLyrics("2111010826", {status: 404, body: ""});
+  assert.equal(selected.assets[0].format, "lrc");
+  assert.equal(selected.assets[0].text, plain.assets[0].text);
 });

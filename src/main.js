@@ -8,7 +8,7 @@ var RSA_MODULUS = "00e0b509f6259df8642dbc35662901477df22677ec152b5ff68ace615bb7b
 var EAPI_HOST = "https://interfacepc.music.163.com";
 var WEB_HOST = "https://music.163.com";
 var CLIENT_LOG_HOST = "https://clientlog.music.163.com";
-var AMLL_HOST = "https://amlldb.bikonoo.com";
+var AMLL_LYRICS = "https://api.amllhub.bikonoo.com/api/v1/lyrics/ncm-lyrics/";
 var EAPI_UA = "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)";
 var WEAPI_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
   + " (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0";
@@ -1267,7 +1267,7 @@ function lyrics(args) {
     id: args.id, cp: false, tv: 0, lv: 0, rv: 0, kv: 0, yv: 0, ytv: 0, yrv: 0
   }).then(lyricSelection.netease);
   var amll = call("http.request", {
-    url: AMLL_HOST + "/ncm-lyrics/" + encodeURIComponent(args.id) + ".ttml",
+    url: AMLL_LYRICS + encodeURIComponent(args.id) + ".ttml",
     method: "GET", timeoutMs: 8000
   }).then(function (response) {
     return response.status === 200
